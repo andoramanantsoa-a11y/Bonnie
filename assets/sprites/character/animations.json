@@ -1,0 +1,28 @@
+{
+  "sheet": "sheet.png",
+  "frame_width": 48,
+  "frame_height": 32,
+  "foot_offset": 2,
+  "pivot_x": 16,
+  "facing": "right",
+
+  "animations": {
+    "idle":      { "row": 0, "start": 0, "count": 8, "fps": 8,  "loop": true },
+    "run":       { "row": 1, "start": 0, "count": 8, "fps": 12, "loop": true },
+    "hold":      { "row": 2, "start": 0, "count": 1, "fps": 1,  "loop": true },
+    "fall":      { "row": 2, "start": 1, "count": 1, "fps": 1,  "loop": true },
+    "land":      { "row": 2, "start": 2, "count": 1, "fps": 1,  "loop": true },
+    "die":       { "row": 3, "start": 0, "count": 3, "fps": 6,  "loop": false },
+    "attack_v1": { "row": 4, "start": 0, "count": 6, "fps": 12, "loop": true },
+    "attack_v2": { "row": 5, "start": 0, "count": 4, "fps": 10, "loop": true },
+    "attack_v3": { "row": 6, "start": 0, "count": 7, "fps": 12, "loop": true }
+  },
+
+  "states": {
+    "IDLE": "idle",
+    "WALKING": "run",
+    "FALLING": "fall",
+    "DRAGGED": "hold",
+    "ALERT": "attack_v2"
+  }
+}

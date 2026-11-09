@@ -1,0 +1,22 @@
+# --- UI ---
+PyQt6>=6.7
+
+# --- OS (Windows uniquement) ---
+pywin32>=306; sys_platform == "win32"
+
+# --- Config ---
+python-dotenv>=1.0
+
+# --- Asana ---
+requests>=2.32
+
+# --- Spotify ---
+spotipy>=2.25
+
+# --- Gmail ---
+google-api-python-client>=2.150
+google-auth-oauthlib>=1.2
+google-auth-httplib2>=0.2
+
+# --- Claude (optionnel si tu passes par le CLI `claude -p`) ---
+anthropic>=2.0

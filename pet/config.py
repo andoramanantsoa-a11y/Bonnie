@@ -1,0 +1,54 @@
+"""Chargement centralisé de la configuration depuis .env."""
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT_DIR / ".env")
+
+
+def _int(name: str, default: int) -> int:
+    return int(os.getenv(name, default))
+
+
+def _float(name: str, default: float) -> float:
+    return float(os.getenv(name, default))
+
+
+@dataclass(frozen=True)
+class Settings:
+    # Asana
+    asana_token: str = os.getenv("ASANA_TOKEN", "")
+    asana_workspace_gid: str = os.getenv("ASANA_WORKSPACE_GID", "")
+    asana_poll_seconds: int = _int("ASANA_POLL_SECONDS", 300)
+
+    # Spotify
+    spotify_client_id: str = os.getenv("SPOTIFY_CLIENT_ID", "")
+    spotify_client_secret: str = os.getenv("SPOTIFY_CLIENT_SECRET", "")
+    spotify_redirect_uri: str = os.getenv("SPOTIFY_REDIRECT_URI", "http://127.0.0.1:8888/callback")
+    spotify_poll_seconds: int = _int("SPOTIFY_POLL_SECONDS", 5)
+
+    # Gmail
+    gmail_credentials_path: Path = ROOT_DIR / os.getenv("GMAIL_CREDENTIALS_PATH", "credentials/credentials.json")
+    gmail_token_path: Path = ROOT_DIR / os.getenv("GMAIL_TOKEN_PATH", "credentials/token.json")
+    gmail_query: str = os.getenv("GMAIL_QUERY", "is:unread label:IMPORTANT")
+    gmail_poll_seconds: int = _int("GMAIL_POLL_SECONDS", 120)
+
+    # Claude
+    claude_mode: str = os.getenv("CLAUDE_MODE", "cli")
+    anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "")
+
+    # Pet
+    fps: int = _int("PET_FPS", 60)
+    gravity: float = _float("PET_GRAVITY", 0.5)
+    scale: int = _int("PET_SCALE", 3)
+    walk_speed: float = _float("PET_WALK_SPEED", 1.5)
+
+    # Assets
+    sprites_dir: Path = ROOT_DIR / "assets" / "sprites"
+    character: str = os.getenv("PET_CHARACTER", "character")
+
+
+settings = Settings()
