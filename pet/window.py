@@ -12,6 +12,7 @@ from pet.physics import Physics
 from pet.states import PetState
 from services.claude_client import ClaudeClient
 from ui.claude_prompt import ClaudePrompt
+from ui.spotify_overlay import SpotifyOverlay
 
 
 class PetWindow(QWidget):
@@ -56,6 +57,25 @@ class PetWindow(QWidget):
         self.claude.answered.connect(self.prompt.show_answer)
         self.claude.failed.connect(self.prompt.show_error)
 
+        # Étape 5 : Spotify (branché par attach_spotify depuis main.py)
+        self.spotify_overlay: SpotifyOverlay | None = None
+        self.music_playing = False
+
+    def attach_spotify(self, worker) -> None:
+        """Relie le worker Spotify au mini-lecteur affiché au survol."""
+        overlay = SpotifyOverlay(self)
+        worker.playback_updated.connect(overlay.update_playback)
+        worker.playback_updated.connect(self._on_playback)
+        worker.cover_loaded.connect(overlay.set_cover)
+        worker.error.connect(overlay.show_error)
+        overlay.previous_clicked.connect(worker.previous_track)
+        overlay.toggle_clicked.connect(worker.toggle_play)
+        overlay.next_clicked.connect(worker.next_track)
+        self.spotify_overlay = overlay
+
+    def _on_playback(self, info: dict) -> None:
+        self.music_playing = info.get("is_playing", False)  # utilisé plus tard pour le casque
+
     # --- Boucle ---------------------------------------------------------
     def tick(self) -> None:
         self._wander()
@@ -70,7 +90,7 @@ class PetWindow(QWidget):
 
     def _wander(self) -> None:
         """Comportement simple : alterne repos et petites balades."""
-        if self.prompt.isVisible():  # reste sous sa bulle pendant l'échange
+        if self._popup_open():  # reste sous sa bulle / son lecteur
             return
         if self.state == PetState.IDLE and random.random() < 1 / 240:
             self.state = PetState.WALKING
@@ -92,6 +112,8 @@ class PetWindow(QWidget):
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_offset = event.globalPosition().toPoint() - self.pos()
+            if self.spotify_overlay:
+                self.spotify_overlay.hide()
             self.state = PetState.DRAGGED
             self.physics.reset_velocity()
             self._drag_samples.clear()
@@ -124,16 +146,41 @@ class PetWindow(QWidget):
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             return
-        if self.state == PetState.WALKING:
-            self.state = PetState.IDLE
-            self.physics.vx = 0
+        self._stop_walking()
+        if self.spotify_overlay:
+            self.spotify_overlay.hide()
         self.prompt.open_near(self)
 
     def moveEvent(self, event) -> None:
-        # si on déplace le pet pendant que la bulle est ouverte, elle suit
+        # si le pet bouge pendant qu'une bulle est ouverte, elle suit
         if self.prompt.isVisible():
             self.prompt.reposition()
+        if self.spotify_overlay and self.spotify_overlay.isVisible():
+            self.spotify_overlay.reposition()
         super().moveEvent(event)
+
+    # --- Survol (mini-lecteur Spotify) ------------------------------------
+    def enterEvent(self, event) -> None:
+        if (self.spotify_overlay and self.state != PetState.DRAGGED
+                and not self.prompt.isVisible()):
+            self._stop_walking()  # pour pouvoir atteindre les boutons
+            self.spotify_overlay.open_near(self)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        if self.spotify_overlay:
+            self.spotify_overlay.request_hide()
+        super().leaveEvent(event)
+
+    # --- Utilitaires --------------------------------------------------------
+    def _popup_open(self) -> bool:
+        return self.prompt.isVisible() or bool(
+            self.spotify_overlay and self.spotify_overlay.isVisible())
+
+    def _stop_walking(self) -> None:
+        if self.state == PetState.WALKING:
+            self.state = PetState.IDLE
+            self.physics.vx = 0
 
     # --- Slots pour les workers -----------------------------------------
     def on_asana_tasks(self, tasks: list) -> None:
