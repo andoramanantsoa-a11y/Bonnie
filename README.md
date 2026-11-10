@@ -73,7 +73,7 @@ python main.py
 | Asana | Créer un Personal Access Token + récupérer le GID du workspace | `ASANA_TOKEN`, `ASANA_WORKSPACE_GID` |
 | Spotify | Créer une app sur le Developer Dashboard, redirect URI `http://127.0.0.1:8888/callback` | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` |
 | Gmail | Projet Google Cloud + API Gmail activée, télécharger `credentials.json` dans `credentials/` | `GMAIL_CREDENTIALS_PATH` |
-| Claude | CLI installé, ou clé API | `CLAUDE_MODE`, `ANTHROPIC_API_KEY` |
+| Claude | Claude Code installé (`claude -p "test"` doit répondre dans un terminal) | `CLAUDE_MODE=cli`, `CLAUDE_CLI_PATH` si `claude` n'est pas dans le PATH |
 
 Récupérer le GID du workspace Asana :
 

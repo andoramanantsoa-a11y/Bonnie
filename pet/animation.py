@@ -33,6 +33,7 @@ class SpriteAnimator:
         self.width = padded_w * scale
         self.height = fh * scale
         self.foot_offset = meta.get("foot_offset", 0) * scale
+        self.body_width = meta.get("body_width", padded_w) * scale  # hitbox horizontale
         self.state_map: dict[str, str] = meta.get("states", {})
         native_right = meta.get("facing", "right") == "right"
         mirror = QTransform().scale(-1, 1)

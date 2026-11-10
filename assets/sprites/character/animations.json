@@ -4,6 +4,7 @@
   "frame_height": 32,
   "foot_offset": 2,
   "pivot_x": 16,
+  "body_width": 14,
   "facing": "right",
 
   "animations": {

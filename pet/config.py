@@ -38,6 +38,12 @@ class Settings:
 
     # Claude
     claude_mode: str = os.getenv("CLAUDE_MODE", "cli")
+    claude_cli_path: str = os.getenv("CLAUDE_CLI_PATH", "")
+    claude_timeout_seconds: int = _int("CLAUDE_TIMEOUT_SECONDS", 120)
+
+    # Personnalité du pet
+    pet_name: str = os.getenv("PET_NAME", "Bonnie")
+    persona_file: Path = ROOT_DIR / os.getenv("PET_PERSONA_FILE", "assets/persona/bonnie.md")
     anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "")
 
     # Pet
@@ -45,6 +51,8 @@ class Settings:
     gravity: float = _float("PET_GRAVITY", 0.5)
     scale: int = _int("PET_SCALE", 3)
     walk_speed: float = _float("PET_WALK_SPEED", 1.5)
+    bounce: float = _float("PET_BOUNCE", 0.55)
+    max_throw_speed: float = _float("PET_MAX_THROW_SPEED", 45)
 
     # Assets
     sprites_dir: Path = ROOT_DIR / "assets" / "sprites"
