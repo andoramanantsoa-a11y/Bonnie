@@ -8,6 +8,7 @@ class PetState(Enum):
     FALLING = auto()   # en chute
     DRAGGED = auto()   # tenu par la souris
     ALERT = auto()     # alerte Asana / Gmail
+    SLEEPING = auto()  # endormie après un moment d'inactivité
 
 
 class Mood(Enum):

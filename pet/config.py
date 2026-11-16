@@ -53,6 +53,10 @@ class Settings:
     walk_speed: float = _float("PET_WALK_SPEED", 1.5)
     bounce: float = _float("PET_BOUNCE", 0.55)
     max_throw_speed: float = _float("PET_MAX_THROW_SPEED", 45)
+    platform_refresh_ms: int = _int("PET_PLATFORM_REFRESH_MS", 150)
+    debug_platforms: bool = os.getenv("PET_DEBUG_PLATFORMS", "0") == "1"
+    sleep_after_seconds: int = _int("PET_SLEEP_AFTER", 30)       # 0 = jamais
+    sleep_mode: str = os.getenv("PET_SLEEP_MODE", "pc")          # "pc" ou "pet"
 
     # Assets
     sprites_dir: Path = ROOT_DIR / "assets" / "sprites"

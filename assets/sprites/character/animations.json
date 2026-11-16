@@ -16,7 +16,16 @@
     "die":       { "row": 3, "start": 0, "count": 3, "fps": 6,  "loop": false },
     "attack_v1": { "row": 4, "start": 0, "count": 6, "fps": 12, "loop": true },
     "attack_v2": { "row": 5, "start": 0, "count": 4, "fps": 10, "loop": true },
-    "attack_v3": { "row": 6, "start": 0, "count": 7, "fps": 12, "loop": true }
+    "attack_v3": { "row": 6, "start": 0, "count": 7, "fps": 12, "loop": true },
+    "sleep":     { "row": 7, "start": 0, "count": 2, "fps": 1.2, "loop": true }
+  },
+
+  "overlays": {
+    "headphones": "headphones.png"
+  },
+
+  "anchors": {
+    "zzz": [37, 19]
   },
 
   "states": {
@@ -24,6 +33,7 @@
     "WALKING": "run",
     "FALLING": "fall",
     "DRAGGED": "hold",
-    "ALERT": "attack_v2"
+    "ALERT": "attack_v2",
+    "SLEEPING": "sleep"
   }
 }

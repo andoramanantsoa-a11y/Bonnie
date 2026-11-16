@@ -7,7 +7,9 @@ from PyQt6.QtCore import QPoint, QPointF, Qt, QTimer
 from PyQt6.QtGui import QMouseEvent, QPainter
 from PyQt6.QtWidgets import QWidget
 
+from pet import os_windows
 from pet.animation import SpriteAnimator
+from pet.effects import draw_zzz
 from pet.physics import Physics
 from pet.states import PetState
 from services.claude_client import ClaudeClient
@@ -25,6 +27,7 @@ class PetWindow(QWidget):
         self._drag_offset: QPoint | None = None
         # derniers points de la souris pendant le drag : (temps, position globale)
         self._drag_samples: deque[tuple[float, QPointF]] = deque(maxlen=8)
+        self._last_interaction = time.monotonic()  # dernier contact avec Bonnie
 
         self.animator = SpriteAnimator(settings.sprites_dir / settings.character, settings.scale)
 
@@ -42,6 +45,17 @@ class PetWindow(QWidget):
                                body_width=self.animator.body_width,
                                bounce=settings.bounce,
                                max_speed=settings.max_throw_speed)
+
+        # Étape 3 : fenêtres = plateformes (rescannées régulièrement)
+        self.debug_overlay = None
+        if settings.debug_platforms:
+            from ui.debug_overlay import PlatformDebugOverlay
+            self.debug_overlay = PlatformDebugOverlay(self.physics)
+            self.debug_overlay.show()
+        self.platform_timer = QTimer(self)
+        self.platform_timer.timeout.connect(self._refresh_platforms)
+        self.platform_timer.start(settings.platform_refresh_ms)
+        self._refresh_platforms()
 
         # Boucle de jeu (~60 FPS)
         self.frame_ms = 1000 / settings.fps
@@ -74,10 +88,11 @@ class PetWindow(QWidget):
         self.spotify_overlay = overlay
 
     def _on_playback(self, info: dict) -> None:
-        self.music_playing = info.get("is_playing", False)  # utilisé plus tard pour le casque
+        self.music_playing = info.get("is_playing", False)  # -> casque sur la tête
 
     # --- Boucle ---------------------------------------------------------
     def tick(self) -> None:
+        self._update_sleep()
         self._wander()
         if self.state != PetState.DRAGGED:
             self.state = self.physics.step(self.state)
@@ -87,6 +102,11 @@ class PetWindow(QWidget):
         self.animator.play_state(self.state.name)
         self.animator.update(self.frame_ms)
         self.update()
+
+    def _refresh_platforms(self) -> None:
+        self.physics.refresh_platforms()
+        if self.debug_overlay is not None:
+            self.debug_overlay.update()
 
     def _wander(self) -> None:
         """Comportement simple : alterne repos et petites balades."""
@@ -102,15 +122,53 @@ class PetWindow(QWidget):
                 self.state = PetState.IDLE
                 self.physics.vx = 0
 
+    # --- Sommeil --------------------------------------------------------
+    def _touch(self) -> None:
+        """Interaction avec Bonnie : remet le compteur d'inactivité à zéro."""
+        self._last_interaction = time.monotonic()
+        if self.state == PetState.SLEEPING:
+            self.state = PetState.IDLE
+
+    def _idle_seconds(self) -> float:
+        pet_idle = time.monotonic() - self._last_interaction
+        if self.settings.sleep_mode == "pc":
+            pc_idle = os_windows.system_idle_seconds()  # None hors Windows
+            if pc_idle is not None:
+                return min(pc_idle, pet_idle)
+        return pet_idle
+
+    def _update_sleep(self) -> None:
+        limit = self.settings.sleep_after_seconds
+        if limit <= 0:
+            return
+        idle = self._idle_seconds()
+        if self.state == PetState.SLEEPING:
+            if idle < limit:
+                self.state = PetState.IDLE  # réveil
+        elif (self.state in (PetState.IDLE, PetState.WALKING)
+              and idle >= limit and not self._popup_open()):
+            self._stop_walking()
+            self.state = PetState.SLEEPING
+
     # --- Rendu ----------------------------------------------------------
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.drawPixmap(0, 0, self.animator.pixmap(self.facing_left))
-        # TODO : accessoires superposés (casque Spotify, enveloppe Gmail)
+
+        sleeping = self.state == PetState.SLEEPING
+        if self.music_playing and not sleeping:
+            headphones = self.animator.overlay("headphones", self.facing_left)
+            if headphones is not None:
+                painter.drawPixmap(0, 0, headphones)
+        if sleeping:
+            anchor = self.animator.anchor("zzz", self.facing_left)
+            if anchor is not None:
+                draw_zzz(painter, anchor, self.animator.scale, self.facing_left)
 
     # --- Drag & Drop ----------------------------------------------------
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            self._touch()
             self._drag_offset = event.globalPosition().toPoint() - self.pos()
             if self.spotify_overlay:
                 self.spotify_overlay.hide()
@@ -146,6 +204,7 @@ class PetWindow(QWidget):
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             return
+        self._touch()
         self._stop_walking()
         if self.spotify_overlay:
             self.spotify_overlay.hide()
@@ -161,6 +220,7 @@ class PetWindow(QWidget):
 
     # --- Survol (mini-lecteur Spotify) ------------------------------------
     def enterEvent(self, event) -> None:
+        self._touch()  # la survoler la réveille
         if (self.spotify_overlay and self.state != PetState.DRAGGED
                 and not self.prompt.isVisible()):
             self._stop_walking()  # pour pouvoir atteindre les boutons
