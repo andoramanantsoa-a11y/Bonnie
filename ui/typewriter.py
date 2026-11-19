@@ -6,10 +6,14 @@ retrouvent ensuite leur format d'origine un par un ; les derniers révélés
 apparaissent en fondu, ce qui donne un rendu plus doux qu'un simple
 lettre-par-lettre.
 """
+from typing import Callable
+
 from PyQt6.QtCore import QElapsedTimer, QObject, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QTextCharFormat, QTextCursor
+from PyQt6.QtGui import QColor, QTextCharFormat, QTextCursor, QTextDocument
 from PyQt6.QtWidgets import QTextBrowser
 
+# Valeurs par défaut (style doux). Le style rétro utilise fade_chars=0 : chaque
+# lettre apparaît d'un coup, comme dans les vieux jeux.
 FADE_CHARS = 8           # nb de caractères en cours d'apparition (fondu)
 MIN_CHARS_PER_S = 55     # vitesse minimale
 MAX_DURATION_S = 3.5     # une longue réponse accélère pour ne pas dépasser cette durée
@@ -18,16 +22,25 @@ MAX_DURATION_S = 3.5     # une longue réponse accélère pour ne pas dépasser 
 class Typewriter(QObject):
     finished = pyqtSignal()
 
-    def __init__(self, browser: QTextBrowser, parent=None):
+    def __init__(self, browser: QTextBrowser, parent=None, *,
+                 fade_chars: int = FADE_CHARS,
+                 min_chars_per_s: float = MIN_CHARS_PER_S,
+                 max_duration_s: float = MAX_DURATION_S,
+                 format_hook: Callable[[QTextDocument], None] | None = None):
         super().__init__(parent)
         self.browser = browser
+        self.fade_chars = fade_chars
+        self.min_chars_per_s = min_chars_per_s
+        self.max_duration_s = max_duration_s
+        # appelé juste après la mise en page du Markdown (ex. imposer une police pixel)
+        self.format_hook = format_hook
         self._timer = QTimer(self, interval=16)
         self._timer.timeout.connect(self._tick)
         self._clock = QElapsedTimer()
         self._fragments: list[tuple[int, int, QTextCharFormat]] = []
         self._total = 0
         self._shown = 0      # caractères entièrement révélés
-        self._cps = MIN_CHARS_PER_S
+        self._cps = min_chars_per_s
         self._active = False
         self._generation = 0  # invalide un démarrage différé devenu obsolète
 
@@ -43,6 +56,8 @@ class Typewriter(QObject):
         self._generation += 1
         self.browser.setMarkdown(markdown)
         doc = self.browser.document()
+        if self.format_hook is not None:
+            self.format_hook(doc)
 
         # formats d'origine, fragment par fragment (+ format des lignes de liste,
         # qui donne la couleur des puces)
@@ -62,7 +77,7 @@ class Typewriter(QObject):
             block = block.next()
 
         self._total = max(0, doc.characterCount() - 1)
-        self._cps = max(MIN_CHARS_PER_S, self._total / MAX_DURATION_S)
+        self._cps = max(self.min_chars_per_s, self._total / self.max_duration_s)
         self._shown = 0
 
         # tout invisible (texte ET fond, ex. le fond gris du `code`), fragment par
@@ -109,15 +124,17 @@ class Typewriter(QObject):
     # --- Interne ----------------------------------------------------------------
     def _tick(self) -> None:
         head = self._clock.elapsed() / 1000 * self._cps  # position de la « tête d'écriture »
-        solid_end = min(self._total, int(head) - FADE_CHARS)
+        fade = self.fade_chars
+        solid_end = min(self._total, int(head) - fade)
         if solid_end > self._shown:
             self._restore(self._shown, solid_end, alpha=None)
             self._shown = solid_end
 
         # fondu : plus un caractère est loin derrière la tête, plus il est opaque
-        for i in range(max(self._shown, 0), min(self._total, int(head) + 1)):
-            alpha = max(0.0, min(1.0, (head - i) / FADE_CHARS))
-            self._restore(i, i + 1, alpha=alpha)
+        if fade > 0:
+            for i in range(max(self._shown, 0), min(self._total, int(head) + 1)):
+                alpha = max(0.0, min(1.0, (head - i) / fade))
+                self._restore(i, i + 1, alpha=alpha)
 
         self._follow(min(self._total, int(head)))
         if self._shown >= self._total:

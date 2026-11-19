@@ -22,15 +22,23 @@ def main() -> int:
         spotify.error.connect(lambda msg: print(f"[spotify] {msg}"))
         workers.append(spotify)
 
+    # Étape 4 : Asana (seulement si le token est renseigné dans .env)
+    if settings.asana_token:
+        from workers.asana_worker import AsanaWorker
+        asana = AsanaWorker(settings)
+        pet.attach_asana(asana)
+        asana.status.connect(lambda msg: print(f"[asana] {msg}"))
+        asana.error.connect(lambda msg: print(f"[asana] {msg}"))
+        workers.append(asana)
+        print("[asana] activé")
+    else:
+        print("[asana] désactivé : ASANA_TOKEN absent du .env")
+
     for w in workers:
         w.start()
     app.aboutToQuit.connect(lambda: [w.stop() for w in workers])
 
-    # TODO Étapes 4 et 7 : Asana, Gmail
-    # from workers.asana_worker import AsanaWorker
-    # asana = AsanaWorker(settings)
-    # asana.tasks_updated.connect(pet.on_asana_tasks)
-    # asana.start()
+    # TODO Étape 7 : Gmail
 
     return app.exec()
 

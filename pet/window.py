@@ -5,7 +5,7 @@ from collections import deque
 
 from PyQt6.QtCore import QPoint, QPointF, Qt, QTimer
 from PyQt6.QtGui import QMouseEvent, QPainter
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtWidgets import QApplication, QWidget
 
 from pet import os_windows
 from pet.animation import SpriteAnimator
@@ -13,8 +13,13 @@ from pet.effects import draw_zzz
 from pet.physics import Physics
 from pet.states import PetState
 from services.claude_client import ClaudeClient
+from ui.asana_panel import AsanaBadge, AsanaTaskList
 from ui.claude_prompt import ClaudePrompt
+from ui.retro import retro_menu
 from ui.spotify_overlay import SpotifyOverlay
+
+ALERT_TICKS = 80          # durée d'une alerte (coup d'épée), en images (~1,3 s)
+STRESS_ALERT_CHANCE = 1 / 1500   # par image au repos quand des tâches sont en retard (~1 fois / 25 s)
 
 
 class PetWindow(QWidget):
@@ -75,6 +80,13 @@ class PetWindow(QWidget):
         self.spotify_overlay: SpotifyOverlay | None = None
         self.music_playing = False
 
+        # Étape 4 : Asana (branché par attach_asana depuis main.py)
+        self.asana_badge: AsanaBadge | None = None
+        self.asana_list: AsanaTaskList | None = None
+        self._asana_seen: set[str] = set()   # tâches déjà signalées (pas de nouvelle alerte)
+        self.stressed = False                 # des tâches sont en retard
+        self._alert_ticks = 0
+
     def attach_spotify(self, worker) -> None:
         """Relie le worker Spotify au mini-lecteur affiché au survol."""
         overlay = SpotifyOverlay(self)
@@ -90,10 +102,73 @@ class PetWindow(QWidget):
     def _on_playback(self, info: dict) -> None:
         self.music_playing = info.get("is_playing", False)  # -> casque sur la tête
 
+    def attach_asana(self, worker) -> None:
+        """Relie le worker Asana au badge « ! » et à la liste des tâches."""
+        self.asana_badge = AsanaBadge(self)
+        self.asana_list = AsanaTaskList(self)
+        worker.tasks_updated.connect(self._on_asana_tasks)
+        worker.task_completed.connect(self.asana_list.mark_completed)
+        worker.task_completed.connect(lambda _gid: self._refresh_asana_counts())
+        worker.complete_failed.connect(self.asana_list.mark_failed)
+        worker.error.connect(self.asana_list.show_error)
+        self.asana_list.complete_requested.connect(worker.complete_task)
+        self.asana_badge.clicked.connect(self.open_asana_list)
+
+    def _on_asana_tasks(self, tasks: list) -> None:
+        self.asana_list.set_tasks(tasks)
+        self._refresh_asana_counts()
+        new = {t["gid"] for t in tasks} - self._asana_seen
+        self._asana_seen |= new
+        # nouvelles tâches : Bonnie dégaine son épée et montre la liste
+        # (sans voler le clavier, et pas si elle dort ou si on est occupé avec elle)
+        if new and self.state not in (PetState.SLEEPING, PetState.DRAGGED) and not self.prompt.isVisible():
+            self._start_alert()
+            if self.spotify_overlay:
+                self.spotify_overlay.hide()
+            self.asana_list.open_near(self, activate=False)
+
+    def _refresh_asana_counts(self) -> None:
+        tasks = self.asana_list.tasks
+        self.stressed = any(t["overdue"] for t in tasks)
+        self.asana_badge.set_count(len(tasks), self.stressed)
+
+    def open_asana_list(self) -> None:
+        if self.asana_list is None:
+            return
+        self._touch()
+        self._stop_walking()
+        self.prompt.dismiss()
+        if self.spotify_overlay:
+            self.spotify_overlay.hide()
+        self.asana_list.open_near(self)
+
+    def _start_alert(self) -> None:
+        if self.state in (PetState.IDLE, PetState.WALKING):
+            self._stop_walking()
+            self.state = PetState.ALERT
+            self._alert_ticks = ALERT_TICKS
+
+    def _update_badge(self) -> None:
+        """Le badge n'apparaît que s'il y a des tâches et que rien d'autre n'est ouvert."""
+        if self.asana_badge is None:
+            return
+        show = (bool(self.asana_list.tasks)
+                and self.state not in (PetState.DRAGGED, PetState.SLEEPING)
+                and not self._popup_open())
+        if show and not self.asana_badge.isVisible():
+            self.asana_badge.show_near(self)
+        elif not show and self.asana_badge.isVisible():
+            self.asana_badge.hide()
+
     # --- Boucle ---------------------------------------------------------
     def tick(self) -> None:
+        if self.state == PetState.ALERT:
+            self._alert_ticks -= 1
+            if self._alert_ticks <= 0:
+                self.state = PetState.IDLE
         self._update_sleep()
         self._wander()
+        self._update_badge()
         if self.state != PetState.DRAGGED:
             self.state = self.physics.step(self.state)
         if self.physics.vx:
@@ -111,6 +186,9 @@ class PetWindow(QWidget):
     def _wander(self) -> None:
         """Comportement simple : alterne repos et petites balades."""
         if self._popup_open():  # reste sous sa bulle / son lecteur
+            return
+        if self.stressed and self.state == PetState.IDLE and random.random() < STRESS_ALERT_CHANCE:
+            self._start_alert()  # stressée : elle agite son épée de temps en temps
             return
         if self.state == PetState.IDLE and random.random() < 1 / 240:
             self.state = PetState.WALKING
@@ -167,6 +245,10 @@ class PetWindow(QWidget):
 
     # --- Drag & Drop ----------------------------------------------------
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.RightButton:
+            self._touch()
+            self._context_menu(event.globalPosition().toPoint())
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             self._touch()
             self._drag_offset = event.globalPosition().toPoint() - self.pos()
@@ -204,25 +286,41 @@ class PetWindow(QWidget):
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             return
+        self._open_prompt()
+
+    def _open_prompt(self) -> None:
         self._touch()
         self._stop_walking()
         if self.spotify_overlay:
             self.spotify_overlay.hide()
+        if self.asana_list:
+            self.asana_list.dismiss()
         self.prompt.open_near(self)
+
+    def _context_menu(self, global_pos: QPoint) -> None:
+        """Clic droit sur Bonnie."""
+        menu = retro_menu(self)
+        if self.asana_list is not None:
+            n = len(self.asana_list.tasks)
+            menu.addAction(f"Mes tâches Asana ({n})", self.open_asana_list)
+        menu.addAction(f"Demander quelque chose à {self.settings.pet_name}…", self._open_prompt)
+        menu.addSeparator()
+        menu.addAction(f"Quitter {self.settings.pet_name}", QApplication.quit)
+        menu.exec(global_pos)
 
     def moveEvent(self, event) -> None:
         # si le pet bouge pendant qu'une bulle est ouverte, elle suit
-        if self.prompt.isVisible():
-            self.prompt.reposition()
-        if self.spotify_overlay and self.spotify_overlay.isVisible():
-            self.spotify_overlay.reposition()
+        for popup in (self.prompt, self.spotify_overlay, self.asana_list, self.asana_badge):
+            if popup is not None and popup.isVisible():
+                popup.reposition()
         super().moveEvent(event)
 
     # --- Survol (mini-lecteur Spotify) ------------------------------------
     def enterEvent(self, event) -> None:
         self._touch()  # la survoler la réveille
         if (self.spotify_overlay and self.state != PetState.DRAGGED
-                and not self.prompt.isVisible()):
+                and not self.prompt.isVisible()
+                and not (self.asana_list and self.asana_list.isVisible())):
             self._stop_walking()  # pour pouvoir atteindre les boutons
             self.spotify_overlay.open_near(self)
         super().enterEvent(event)
@@ -234,15 +332,11 @@ class PetWindow(QWidget):
 
     # --- Utilitaires --------------------------------------------------------
     def _popup_open(self) -> bool:
-        return self.prompt.isVisible() or bool(
-            self.spotify_overlay and self.spotify_overlay.isVisible())
+        return (self.prompt.isVisible()
+                or bool(self.spotify_overlay and self.spotify_overlay.isVisible())
+                or bool(self.asana_list and self.asana_list.isVisible()))
 
     def _stop_walking(self) -> None:
         if self.state == PetState.WALKING:
             self.state = PetState.IDLE
             self.physics.vx = 0
-
-    # --- Slots pour les workers -----------------------------------------
-    def on_asana_tasks(self, tasks: list) -> None:
-        # TODO Étape 4 : passer en Mood.STRESSED si tâches en retard
-        pass

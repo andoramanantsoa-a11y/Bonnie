@@ -1,348 +1,327 @@
-"""Bulle de question au pet (Bonnie par défaut), ouverte au double-clic (guide §3.5).
+"""Bulle de dialogue rétro de Bonnie (style « vieux RPG »), ouverte au double-clic.
 
-- Vraie bulle de BD : coins arrondis, pointe vers Bonnie, ombre douce
-- Apparition en fondu avec petit rebond, disparition en fondu
-- Trois points animés pendant la réflexion
-- Réponse en Markdown révélée en « machine à écrire » (clic = tout afficher)
-- Entrée : envoyer · Maj+Entrée : nouvelle ligne · Échap : fermer
+Trois temps :
+  1. un simple champ de saisie au-dessus de Bonnie (Entrée pour envoyer)
+  2. une petite bulle avec trois points qui sautillent pendant qu'elle réfléchit
+  3. une boîte de dialogue où la réponse s'écrit lettre par lettre, police pixel
+
+Dans la boîte de réponse :
+  - clic / Entrée / Espace : affiche tout de suite le texte, puis ferme
+  - Échap : ferme   · clic droit ou Ctrl+C : copier la réponse
+  - molette : faire défiler une réponse longue
 """
-import math
 import time
 
-from PyQt6.QtCore import QEasingCurve, QEvent, QPointF, QRectF, Qt, QTimer, QVariantAnimation, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PyQt6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
-    QTextBrowser, QVBoxLayout, QWidget,
+from PyQt6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import (
+    QColor, QFont, QKeySequence, QPainter, QTextBlockFormat,
+    QTextCharFormat, QTextCursor, QTextDocument, QTextFormat,
 )
+from PyQt6.QtWidgets import QApplication, QLineEdit, QMenu, QTextBrowser, QWidget
 
+from ui.retro import (
+    ERROR_INK, FONT_PX, INK, PINK, PX, TAIL_H, TIP_INTO_PET,
+    paint_arrow, paint_box, paint_tail, pixel_font,
+)
 from ui.typewriter import Typewriter
 
-WIDTH = 380                 # largeur de la bulle (hors ombre)
-ANSWER_MAX_HEIGHT = 340
-SHADOW = 10                 # marge réservée à l'ombre autour de la bulle
-TAIL_H = 12                 # hauteur de la pointe
-TAIL_W = 22                 # largeur de la base de la pointe
-RADIUS = 16
-TIP_INTO_PET = 8            # la pointe descend un peu dans la fenêtre du pet (zone transparente au-dessus de la tête)
+HEADING_PX = 24
+CODE_BG = QColor(234, 236, 242)
+KEYWORD_INK = QColor(214, 40, 104)   # **gras** -> mot mis en couleur (rose de Bonnie, foncé)
 
-BG = QColor("#ffffff")
-BORDER = QColor("#dcdce6")
-ACCENT = QColor("#d97757")
+INPUT_W, INPUT_H = 340, 52
+DOTS_W, DOTS_H = 84, 48
+ANSWER_W = 410
+ANSWER_MAX_TEXT_H = 300
+PAD_X, PAD_TOP, PAD_BOTTOM = 22, 16, 28   # PAD_BOTTOM laisse la place à la flèche ▼
 
-STYLE = """
-QLabel { color: #2b2b33; background: transparent; }
-QLabel#title { font-weight: 600; }
-QLabel#status { color: #6b6b78; }
-QLabel#status[error="true"] { color: #c0392b; }
-QPlainTextEdit, QTextBrowser {
-    background: #f6f6f9; color: #2b2b33;
-    border: 1px solid #e6e6ee; border-radius: 10px; padding: 4px;
-}
-QPushButton {
-    background: #ececf2; color: #2b2b33;
-    border: none; border-radius: 8px; padding: 6px 12px;
-}
-QPushButton:hover { background: #e0e0e9; }
-QPushButton#primary { background: #d97757; color: white; }
-QPushButton#primary:hover { background: #c96a4b; }
-QPushButton#primary:disabled { background: #ebbfae; }
-QPushButton#close { background: transparent; padding: 2px 6px; }
-QPushButton#close:hover { background: #ececf2; }
-"""
-
-
-class TypingDots(QWidget):
-    """Trois points qui sautillent, comme dans une messagerie."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedSize(30, 14)
-        self._timer = QTimer(self, interval=30)
-        self._timer.timeout.connect(self.update)
-
-    def showEvent(self, event):
-        self._timer.start()
-        super().showEvent(event)
-
-    def hideEvent(self, event):
-        self._timer.stop()
-        super().hideEvent(event)
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(Qt.PenStyle.NoPen)
-        t = time.monotonic()
-        for i in range(3):
-            phase = (t * 2.2 - i * 0.18) % 1.0
-            lift = max(0.0, math.sin(phase * math.pi * 2)) * 4  # saute puis reste posé
-            color = QColor(ACCENT)
-            color.setAlphaF(0.45 + 0.55 * (lift / 4))
-            p.setBrush(color)
-            p.drawEllipse(QPointF(5 + i * 10, 9 - lift), 3, 3)
+TYPE_MIN_CHARS_PER_S = 40   # vitesse « vieux jeu »
+TYPE_MAX_DURATION_S = 5.0   # une longue réponse accélère pour ne pas dépasser ça
 
 
 class ClaudePrompt(QWidget):
     submitted = pyqtSignal(str)
+
+    MODE_HIDDEN, MODE_INPUT, MODE_THINKING, MODE_ANSWER = range(4)
 
     def __init__(self, name: str = "Bonnie", parent=None):
         super().__init__(parent, Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint
                          | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setStyleSheet(STYLE)
-        self.setFixedWidth(WIDTH + 2 * SHADOW)
-
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.name = name
+        self.mode = self.MODE_HIDDEN
         self._anchor: QWidget | None = None
+        self._busy = False
         self._raw_answer = ""
-        self._lift = 0.0      # décalage vertical pendant l'animation d'apparition
-        self._tail_x = self.width() / 2
+        self._is_error = False
+        self._box_w, self._box_h = INPUT_W, INPUT_H
+        self._tail_x = INPUT_W // 2
+        self._flash = ""          # petit message temporaire (« Copié ! »)
 
-        # --- Contenu -------------------------------------------------------------
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(SHADOW + 14, SHADOW + 10, SHADOW + 14, SHADOW + TAIL_H + 12)
-        layout.setSpacing(8)
-
-        header = QHBoxLayout()
-        title = QLabel(f"Demander à {self.name}")
-        title.setObjectName("title")
-        close_btn = QPushButton("✕")
-        close_btn.setObjectName("close")
-        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        close_btn.clicked.connect(self.dismiss)
-        header.addWidget(title)
-        header.addStretch()
-        header.addWidget(close_btn)
-        layout.addLayout(header)
-
-        self.input = QPlainTextEdit()
-        self.input.setPlaceholderText("Pose ta question…  (Entrée pour envoyer, Maj+Entrée pour aller à la ligne)")
-        self.input.setFixedHeight(72)
+        # 1. Champ de saisie
+        self.input = QLineEdit(self)
+        self.input.setFont(pixel_font())
+        self.input.setPlaceholderText(f"Demande quelque chose à {name}…")
+        self.input.setStyleSheet(
+            "QLineEdit { background: transparent; border: none; color: rgb(40,44,56);"
+            " selection-background-color: rgb(236,64,122); selection-color: white; }")
+        self.input.returnPressed.connect(self._submit)
         self.input.installEventFilter(self)
-        layout.addWidget(self.input)
 
-        status_row = QHBoxLayout()
-        status_row.setSpacing(6)
-        self.status = QLabel()
-        self.status.setObjectName("status")
-        self.status.setWordWrap(True)
-        self.dots = TypingDots()
-        status_row.addWidget(self.status, 1)
-        status_row.addWidget(self.dots)
-        self.status_box = QWidget()
-        self.status_box.setLayout(status_row)
-        status_row.setContentsMargins(2, 0, 2, 0)
-        self.status_box.hide()
-        layout.addWidget(self.status_box)
+        # 3. Zone de réponse
+        self.text = QTextBrowser(self)
+        self.text.setOpenExternalLinks(True)
+        self.text.setFrameShape(QTextBrowser.Shape.NoFrame)
+        self.text.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.text.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.text.setStyleSheet("QTextBrowser { background: transparent; border: none; color: rgb(40,44,56); }")
+        self.text.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.text.viewport().installEventFilter(self)
+        self.text.document().setDocumentMargin(0)
+        self.typewriter = Typewriter(
+            self.text, self, fade_chars=0,
+            min_chars_per_s=TYPE_MIN_CHARS_PER_S, max_duration_s=TYPE_MAX_DURATION_S,
+            format_hook=self._pixelize,
+        )
+        self.typewriter.finished.connect(self.update)
 
-        self.answer = QTextBrowser()
-        self.answer.setOpenExternalLinks(True)
-        self.answer.viewport().installEventFilter(self)  # clic = afficher tout de suite
-        self.answer.hide()
-        layout.addWidget(self.answer)
-        self.typewriter = Typewriter(self.answer, self)
+        # animations « image par image » (points, flèche)
+        self._anim = QTimer(self, interval=60)
+        self._anim.timeout.connect(self.update)
 
-        buttons = QHBoxLayout()
-        self.copy_btn = QPushButton("Copier")
-        self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.copy_btn.clicked.connect(self._copy)
-        self.copy_btn.hide()
-        self.send_btn = QPushButton("Envoyer")
-        self.send_btn.setObjectName("primary")
-        self.send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.send_btn.clicked.connect(self._submit)
-        buttons.addWidget(self.copy_btn)
-        buttons.addStretch()
-        buttons.addWidget(self.send_btn)
-        layout.addLayout(buttons)
+        self._set_mode(self.MODE_HIDDEN)
 
-        # --- Animations ------------------------------------------------------------
-        self._appear = QVariantAnimation(self, duration=260)
-        self._appear.setStartValue(0.0)
-        self._appear.setEndValue(1.0)
-        self._appear.setEasingCurve(QEasingCurve.Type.OutBack)  # petit rebond à l'arrivée
-        self._appear.valueChanged.connect(self._on_appear_step)
-
-        self._vanish = QVariantAnimation(self, duration=150)
-        self._vanish.setStartValue(1.0)
-        self._vanish.setEndValue(0.0)
-        self._vanish.setEasingCurve(QEasingCurve.Type.InCubic)
-        self._vanish.valueChanged.connect(self._on_appear_step)
-        self._vanish.finished.connect(self._finish_dismiss)
-
-        self._grow = QVariantAnimation(self, duration=220)
-        self._grow.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._grow.valueChanged.connect(self._on_grow_step)
-        self._grow.finished.connect(lambda: self.answer.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded))
-
-    # --- Dessin de la bulle -------------------------------------------------------
-    def _bubble_path(self) -> QPainterPath:
-        body = QRectF(self.rect()).adjusted(SHADOW, SHADOW, -SHADOW, -(SHADOW + TAIL_H))
-        tx = max(body.left() + RADIUS + TAIL_W / 2, min(self._tail_x, body.right() - RADIUS - TAIL_W / 2))
-        path = QPainterPath()
-        path.addRoundedRect(body, RADIUS, RADIUS)
-        tail = QPainterPath()
-        tail.moveTo(tx - TAIL_W / 2, body.bottom() - 1)
-        tail.quadTo(tx - 2, body.bottom() + TAIL_H * 0.4, tx + 1, body.bottom() + TAIL_H)  # pointe légèrement courbée
-        tail.quadTo(tx + 3, body.bottom() + TAIL_H * 0.4, tx + TAIL_W / 2, body.bottom() - 1)
-        tail.closeSubpath()
-        return path.united(tail)
-
-    def paintEvent(self, event) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        path = self._bubble_path()
-
-        # ombre douce : contours de plus en plus larges et transparents
-        shadow = path.translated(0, 3)
-        for i in range(SHADOW, 0, -2):
-            p.setPen(QPen(QColor(20, 20, 40, 7), i * 1.6, Qt.PenStyle.SolidLine,
-                          Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawPath(shadow)
-
-        p.setPen(QPen(BORDER, 1.2))
-        p.setBrush(BG)
-        p.drawPath(path)
-
-    # --- Ouverture / fermeture / placement ----------------------------------------
+    # --- API utilisée par PetWindow ------------------------------------------------
     def open_near(self, anchor: QWidget) -> None:
+        """Double-clic sur Bonnie : champ de saisie (ou bulle de réflexion si elle réfléchit)."""
         self._anchor = anchor
-        already_open = self.isVisible() and not self._vanish.state() == QVariantAnimation.State.Running
-        self._vanish.stop()
-        if not already_open:
-            self._on_appear_step(0.0)
-            self.show()
-            self._appear.start()
+        if self._busy:
+            self._set_mode(self.MODE_THINKING)
+        else:
+            self.input.clear()
+            self._set_mode(self.MODE_INPUT)
+        self.show()
         self.raise_()
         self.activateWindow()
-        self.input.setFocus()
+        if self.mode == self.MODE_INPUT:
+            self.input.setFocus()
+
+    def set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        if busy:
+            self._set_mode(self.MODE_THINKING)
+            self.show()
+
+    def show_answer(self, text: str) -> None:
+        self._show_text(text, error=False)
+
+    def show_error(self, message: str) -> None:
+        self._show_text(message, error=True)
 
     def dismiss(self) -> None:
-        """Fermeture en fondu."""
-        if not self.isVisible() or self._vanish.state() == QVariantAnimation.State.Running:
-            return
         self.typewriter.skip()
-        self._appear.stop()
-        self._vanish.start()
-
-    def _finish_dismiss(self) -> None:
-        self.hide()
-        self.setWindowOpacity(1.0)
-        self._lift = 0.0
-
-    def _on_appear_step(self, value) -> None:
-        v = float(value)
-        self.setWindowOpacity(max(0.0, min(1.0, v)))
-        self._lift = (1.0 - v) * 14  # monte de 14 px en apparaissant (léger dépassement avec OutBack)
-        self.reposition()
+        self._set_mode(self.MODE_HIDDEN)
 
     def reposition(self) -> None:
-        self.adjustSize()
         if self._anchor is None:
             return
         a = self._anchor
         area = a.screen().availableGeometry()
-        pet_center = a.x() + a.width() / 2
-        x = round(pet_center - self.width() / 2)
-        x = max(area.left() - SHADOW, min(x, area.right() - self.width() + SHADOW))
-        # la pointe (bas de la bulle, hors ombre) vise le haut de la tête
-        y = round(a.y() + TIP_INTO_PET - (self.height() - SHADOW) + self._lift)
-        y = max(area.top() - SHADOW, y)
+        pet_center = a.x() + a.width() // 2
+        x = pet_center - self.width() // 2
+        x = max(area.left(), min(x, area.left() + area.width() - self.width()))
+        y = max(area.top(), a.y() + TIP_INTO_PET - self.height())
         self.move(x, y)
-        tail_x = pet_center - x
+        tail_x = max(5 * PX, min(pet_center - x, self._box_w - 5 * PX))
         if tail_x != self._tail_x:
             self._tail_x = tail_x
             self.update()
 
-    # --- États ------------------------------------------------------------
-    def set_busy(self, busy: bool) -> None:
-        self.send_btn.setEnabled(not busy)
-        self.input.setReadOnly(busy)
-        if busy:
-            self.typewriter.skip()
-            self._set_status(f"{self.name} réfléchit", error=False)
-            self.dots.show()
-        else:
-            self.status_box.hide()
+    # --- Modes ------------------------------------------------------------------------
+    def _set_mode(self, mode: int) -> None:
+        self.mode = mode
+        self.input.setVisible(mode == self.MODE_INPUT)
+        self.text.setVisible(mode == self.MODE_ANSWER)
+        if mode == self.MODE_HIDDEN:
+            self._anim.stop()
+            self.hide()
+            return
+        if mode == self.MODE_INPUT:
+            self._resize_box(INPUT_W, INPUT_H)
+            self.input.setGeometry(PAD_X, (INPUT_H - 28) // 2, INPUT_W - 2 * PAD_X, 28)
+        elif mode == self.MODE_THINKING:
+            self._resize_box(DOTS_W, DOTS_H)
+        self._anim.start()
         self.reposition()
+        self.update()
 
-    def show_answer(self, text: str) -> None:
-        self.set_busy(False)
+    def _resize_box(self, w: int, h: int) -> None:
+        self._box_w, self._box_h = w, h
+        self.setFixedSize(w, h + TAIL_H)
+
+    def _show_text(self, text: str, error: bool) -> None:
+        self._busy = False
+        self._is_error = error
         self._raw_answer = text
-        # met en page tout de suite (texte invisible) ; l'écriture démarre une
-        # fois la zone de réponse à sa taille finale
-        self.typewriter.start(text, delay_ms=self._grow.duration())
+        if error:
+            self.typewriter.start(text.replace("*", "\\*").replace("_", "\\_"))  # texte brut
+        else:
+            self.typewriter.start(text)
 
-        # hauteur finale connue dès maintenant : la zone s'agrandit en douceur
-        self.answer.document().setTextWidth(WIDTH - 50)
-        content_h = int(self.answer.document().size().height()) + 14
-        target = max(60, min(content_h, ANSWER_MAX_HEIGHT))
-        start = self.answer.height() if self.answer.isVisible() else 0
-        self.answer.setFixedHeight(start)
-        self.answer.show()
-        self.copy_btn.show()
-        self._grow.stop()
-        # pas de barre de défilement pendant que la zone s'agrandit
-        self.answer.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._grow.setStartValue(start)
-        self._grow.setEndValue(target)
-        self._grow.start()
+        # taille finale connue tout de suite : rien ne bouge pendant l'écriture
+        text_w = ANSWER_W - 2 * PAD_X
+        doc = self.text.document()
+        doc.setTextWidth(text_w)
+        text_h = min(int(doc.size().height()) + 2, ANSWER_MAX_TEXT_H)
+        self._resize_box(ANSWER_W, PAD_TOP + text_h + PAD_BOTTOM)
+        self.text.setGeometry(PAD_X, PAD_TOP, text_w, text_h)
 
-        self.input.selectAll()  # taper directement remplace l'ancienne question
+        self._set_mode(self.MODE_ANSWER)
+        self.show()
+        self.raise_()
+        self.setFocus()  # pour Entrée / Espace / Échap (sans voler le focus d'une autre appli)
 
-    def show_error(self, message: str) -> None:
-        self.set_busy(False)
-        self._set_status(message, error=True)
-        self.dots.hide()
-        self.reposition()
+    def _pixelize(self, doc: QTextDocument) -> None:
+        """Après la mise en page Markdown : tout en police pixel, encre sombre."""
+        doc.setDefaultFont(pixel_font())
+        doc.setDocumentMargin(0)
+        cursor = QTextCursor(doc)
+        block = doc.begin()
+        while block.isValid():
+            size = HEADING_PX if block.blockFormat().headingLevel() > 0 else FONT_PX
+            in_code_block = block.blockFormat().hasProperty(QTextFormat.Property.BlockCodeFence)
+            next_is_code = block.next().isValid() and block.next().blockFormat().hasProperty(
+                QTextFormat.Property.BlockCodeFence)
+            # un peu d'air entre les paragraphes ; les lignes d'une liste ou d'un
+            # bloc de code restent serrées, et le bloc de code a un fond gris continu
+            spacing = QTextBlockFormat()
+            if in_code_block:
+                spacing.setBottomMargin(0 if next_is_code else 8)
+                spacing.setBackground(CODE_BG)
+            else:
+                spacing.setBottomMargin(2 if block.textList() is not None else 8)
+            cursor.setPosition(block.position())
+            cursor.mergeBlockFormat(spacing)
+            it = block.begin()
+            while not it.atEnd():
+                frag = it.fragment()
+                if frag.isValid():
+                    fmt = QTextCharFormat(frag.charFormat())
+                    font = QFont(fmt.font())
+                    is_code = font.fixedPitch() or "mono" in font.family().lower() \
+                        or "courier" in font.family().lower()
+                    font.setFamily(pixel_font().family())
+                    font.setPixelSize(size)
+                    font.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
+                    fmt.setFont(font)
+                    if not fmt.isAnchor():
+                        if self._is_error:
+                            fmt.setForeground(ERROR_INK)
+                        elif fmt.fontWeight() >= QFont.Weight.DemiBold.value:
+                            # VT323 n'a pas de gras : comme dans les vieux RPG,
+                            # les mots importants sont en couleur
+                            fmt.setForeground(KEYWORD_INK)
+                        else:
+                            fmt.setForeground(INK)
+                    if is_code and not in_code_block:
+                        fmt.setBackground(CODE_BG)
+                    cursor.setPosition(frag.position())
+                    cursor.setPosition(frag.position() + frag.length(), QTextCursor.MoveMode.KeepAnchor)
+                    cursor.setCharFormat(fmt)
+                it += 1
+            block = block.next()
 
-    def _on_grow_step(self, value) -> None:
-        self.answer.setFixedHeight(int(value))
-        self.reposition()
-
-    def _set_status(self, text: str, error: bool) -> None:
-        self.status.setText(text)
-        self.status.setProperty("error", error)
-        self.status.style().unpolish(self.status)
-        self.status.style().polish(self.status)
-        self.status_box.show()
-
-    # --- Actions ----------------------------------------------------------
+    # --- Actions ----------------------------------------------------------------------
     def _submit(self) -> None:
-        text = self.input.toPlainText().strip()
-        if text and self.send_btn.isEnabled():
+        text = self.input.text().strip()
+        if text and not self._busy:
             self.submitted.emit(text)
+
+    def _advance(self) -> None:
+        """Comme dans un jeu : d'abord tout afficher, puis fermer."""
+        if self.typewriter.running:
+            self.typewriter.skip()
+        else:
+            self.dismiss()
 
     def _copy(self) -> None:
         QApplication.clipboard().setText(self._raw_answer)
-        self.copy_btn.setText("Copié ✓")
-        QTimer.singleShot(1500, lambda: self.copy_btn.setText("Copier"))
+        self._flash = "Copié !"
+        self.update()
+        QTimer.singleShot(1200, self._clear_flash)
 
-    # --- Clavier / souris ------------------------------------------------------
+    def _clear_flash(self) -> None:
+        self._flash = ""
+        self.update()
+
+    def _context_menu(self, global_pos: QPoint) -> None:
+        menu = QMenu(self)
+        menu.setFont(pixel_font())
+        menu.setStyleSheet(
+            "QMenu { background: rgb(250,250,248); color: rgb(40,44,56); border: 3px solid rgb(40,44,56); }"
+            "QMenu::item { padding: 4px 16px; } QMenu::item:selected { background: rgb(236,64,122); color: white; }")
+        menu.addAction("Copier la réponse", self._copy)
+        menu.addAction("Fermer", self.dismiss)
+        menu.exec(global_pos)
+
+    # --- Souris / clavier ---------------------------------------------------------------
+    def mousePressEvent(self, event) -> None:
+        if self.mode != self.MODE_ANSWER:
+            return super().mousePressEvent(event)
+        if event.button() == Qt.MouseButton.RightButton:
+            self._context_menu(event.globalPosition().toPoint())
+        elif event.button() == Qt.MouseButton.LeftButton:
+            self._advance()
+
     def eventFilter(self, obj, event) -> bool:
-        if obj is self.input and event.type() == QEvent.Type.KeyPress:
-            key = event.key()
-            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (
-                event.modifiers() & Qt.KeyboardModifier.ShiftModifier
-            ):
-                self._submit()
-                return True
-            if key == Qt.Key.Key_Escape:
+        text = getattr(self, "text", None)  # des événements arrivent pendant la construction
+        if text is not None and obj is text.viewport() and event.type() == QEvent.Type.MouseButtonPress:
+            if event.button() == Qt.MouseButton.RightButton:
+                self._context_menu(event.globalPosition().toPoint())
+            else:
+                self._advance()
+            return True
+        if obj is getattr(self, "input", None) and event.type() == QEvent.Type.KeyPress:
+            if event.key() == Qt.Key.Key_Escape:
                 self.dismiss()
-                return True
-        answer = getattr(self, "answer", None)  # des événements arrivent pendant la construction
-        if answer is not None and obj is answer.viewport() and event.type() == QEvent.Type.MouseButtonPress:
-            if self.typewriter.running:
-                self.typewriter.skip()
                 return True
         return super().eventFilter(obj, event)
 
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key.Key_Escape:
             self.dismiss()
+        elif self.mode == self.MODE_ANSWER and event.key() in (
+                Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self._advance()
+        elif self.mode == self.MODE_ANSWER and event.matches(QKeySequence.StandardKey.Copy):
+            self._copy()
         else:
             super().keyPressEvent(event)
+
+    # --- Rendu ------------------------------------------------------------------------
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        paint_box(p, self._box_w, self._box_h)
+        paint_tail(p, self._tail_x, self._box_h)
+        t = time.monotonic()
+
+        if self.mode == self.MODE_THINKING:
+            # trois points qui sautent l'un après l'autre (par pas de 4 px, façon pixel art)
+            active = int(t * 6) % 4
+            size = 2 * PX
+            x0 = self._box_w // 2 - (3 * size + 2 * 6) // 2
+            for i in range(3):
+                lift = PX if i == active else 0
+                p.fillRect(QRect(x0 + i * (size + 6), self._box_h // 2 - size // 2 - lift, size, size), PINK)
+
+        elif self.mode == self.MODE_ANSWER:
+            if not self.typewriter.running:
+                bob = 3 if int(t * 2.5) % 2 else 0  # la flèche ▼ sautille
+                paint_arrow(p, self._box_w - PAD_X - 6, self._box_h - PAD_BOTTOM + 8 + bob,
+                            ERROR_INK if self._is_error else PINK)
+            if self._flash:
+                p.setFont(pixel_font(18))
+                p.setPen(PINK)
+                p.drawText(PAD_X, self._box_h - 12, self._flash)
